@@ -1,8 +1,8 @@
 # Server
 
 DukaanDesk Store POS SaaS API — NestJS + Prisma + PostgreSQL.
-Phase 1 implements endpoints 1-20 of the backend plan: health, authentication,
-stores/settings and staff users.
+Endpoints 1-30 of the backend plan are implemented: health, authentication,
+stores/settings, staff users, devices, offline license and subscription billing.
 
 ## Setup
 
@@ -66,9 +66,43 @@ NestJS app.
 | 18 | GET | /users/:id | Owner, Manager |
 | 19 | PATCH | /users/:id | Owner |
 | 20 | PUT | /users/:id/credentials | Owner |
+| 21 | POST | /devices/activate | Owner |
+| 22 | GET | /devices | Owner |
+| 23 | PATCH | /devices/:id | Owner |
+| 24 | DELETE | /devices/:id | Owner |
+| 25 | POST | /devices/heartbeat | Device credential |
+| 26 | POST | /license/refresh | Device credential |
+| 27 | GET | /subscription | Owner |
+| 28 | GET | /subscription/plans | Owner |
+| 29 | GET | /subscription/payments | Owner |
+| 30 | POST | /subscription/payments | Owner |
 
-Store and user creation check the plan limits of the tenant's subscription.
-Managers and cashiers only see stores assigned to them through `user_stores`.
+Store, user and device creation check the plan limits of the tenant's
+subscription. Managers and cashiers only see stores assigned to them through
+`user_stores`.
+
+## Devices and license
+
+- `POST /devices/activate` returns `device_credential` once (only its SHA-256
+  hash is stored, in `devices.credential_hash`) and a signed offline license.
+- Device routes (`/devices/heartbeat`, `/license/refresh`) authenticate with
+  that credential instead of a user token, sent as
+  `Authorization: Bearer <credential>` or `X-Device-Credential`.
+- The license is an HS256 JWT signed with `LICENSE_SIGNING_SECRET`; it carries
+  `license_id`, tenant, device, store, plan code, features, `issued_at`,
+  `expires_at` and `subscription_period_end`. Expiry is the earlier of
+  `now + plan.offline_days` and `period_end + grace_days` (or `trial_ends_at`
+  for trials). Blocked devices, suspended tenants and ended subscriptions get a
+  `restricted` status with no license.
+- Blocking or removing a device revokes its user sessions; removing keeps the
+  row (`status = removed`) so reports and audit entries still resolve it.
+
+## Subscription payments
+
+`POST /subscription/payments` records a manual bank/cash payment with status
+`pending`. A `(method, reference)` pair is accepted once (partial unique index).
+Verification and plan activation are the admin endpoints 105-107, not in this
+phase.
 
 ## Password reset email
 
