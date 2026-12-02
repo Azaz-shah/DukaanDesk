@@ -1,0 +1,1611 @@
+             Store POS SaaS: Backend Plan
+
+API list, database fields, business rules and build order for an offline-ready
+Electron POS. Prepared 1 December 2026. Version 1.0: a design to review
+against your store type and local tax rules.
+
+A. How many APIs do you need?
+
+There is no standard number. It depends on the features, and on how
+endpoints are counted (here: one HTTP method + path = one endpoint). I
+did not find an authoritative required count in my searches. What published
+POS APIs do show is the usual set of modules:
+
+· Loyverse: a community SDK lists 16 resource groups, including
+categories, customers, devices, employees, inventory, items, receipts,
+shifts, stores, suppliers and taxes. A resource group holds several
+operations. Source
+
+· Square: its documentation covers separate Catalog, Orders, Inventory,
+Payments, Refunds, Customers, Locations, Devices and Cash Drawer
+Shifts APIs, among others. Source
+
+This plan proposes 107 endpoints. That number is my design for your
+product, not an industry rule. You do not build them all at once.
+
+Phase Goal                                                        Endpoints
+
+1      Core: login, stores, devices, license, products, stock, shifts, 58
+
+       sales, sync, basic admin
+
+2      Needed for fuller operations: returns, purchases, credit,  42
+
+       expenses, reports, manual billing
+
+3      Later: stock transfers, tax report, audit viewer           7
+
+Total                                                             107
+
+Not included: online payment gateway and its webhooks, product variants,
+batch/expiry tracking (essential for a pharmacy), serial numbers, restaurant
+tables, promotions, loyalty, government e-invoicing, held carts (keep these
+locally), email verification, and file-upload hosting (logo_url and image_url
+expect an existing URL). Add the ones your stores require before building.
+
+Store POS SaaS - Backend Plan                                              Page 1
+B. Technology and database
+
+Part         Choice
+
+API          Node.js + NestJS + TypeScript, REST, base path /api/v1
+
+Database     PostgreSQL from the first day
+
+Data access  Prisma ORM and migrations
+
+Docs and tests Swagger (OpenAPI), Postman, Jest + Supertest
+
+About SQLite: your web frontend does not need it. A website calls the API,
+and the API talks to the database. A server can use SQLite, but starting with
+PostgreSQL avoids a later server database conversion. Run it locally with
+the installer or Docker. SQLite comes later, inside the Electron app only, for
+offline data.
+
+Now: React (web test screens) -> NestJS API -> PostgreSQL
+Later: Electron + React -> SQLite -> sync endpoints -> NestJS -> PostgreSQL
+
+The later step still needs real work: local tables, a local save path, an upload
+queue and conflict handling. Using UUIDs and sync-friendly rules now
+reduces rewriting. If you adopt a sync service such as PowerSync, check its
+documentation first, because it can replace the bootstrap and pull
+endpoints.
+
+C. Rules for every API
+
+· Headers: Authorization: Bearer <access token>. Device routes use the
+device credential instead. Login and register need none.
+
+· Tenant safety: take tenant_id from the token, never the request. Check
+every referenced ID belongs to that tenant and to a permitted store. Admin
+tokens are separate from user tokens.
+
+· Roles: "All roles" means owner, manager, cashier. Managers and
+cashiers are limited to assigned stores. "Admin" means any of your team;
+"Admin owner" only the owner role.
+
+· Fields: * means required. PATCH fields are optional. :id is in the path.
+Reject unknown fields.
+
+· Money: integers in the smallest unit (12550 = 125.50 for a 2-decimal
+currency). Send bigint safely and check range. Quantities are decimal
+strings such as "1.500".
+
+Store POS SaaS - Backend Plan                                        Page 2
+· Time: ISO 8601, stored in UTC. Report dates use the tenant timezone.
+
+· Lists: page=1, limit=20, maximum 100.
+
+· Safe retries: where the client sends id, the same id with the same body
+returns the original result; a different body returns 409. Action routes
+(receive, cancel, void, close, verify) must apply only once.
+
+· Transactions: sale + items + payments + stock + ledger + change feed
+succeed or fail together.
+
+Success: { "data": {...}, "meta": { "page": 1, "limit": 20, "total": 135 } }
+Error: { "error": { "code": "VALIDATION_ERROR", "message": "Invalid data",
+
+                    "details": [ { "field": "name", "issue": "required" } ] } }
+
+Status codes: 200 OK, 201 created, 400 invalid, 401 not logged in, 403 not
+allowed or plan limit, 404 not found, 409 conflict or duplicate, 422 business
+rule failed, 429 too many requests, 500 server error. meta appears on lists
+only.
+
+Store POS SaaS - Backend Plan  Page 3
+D. Complete endpoint checklist (107)
+
+Tick the box number off as you finish each one. P = phase. All paths start
+with /api/v1.
+
+1. Health and authentication (9)
+
+[ ] 1. GET /health
+
+API and database check
+Phase: 1 Access: Public
+Fields: none
+
+[ ] 2. POST /auth/register
+
+Create business, owner, first store, trial
+Phase: 1 Access: Public
+Fields: business_name*, business_type*, owner_name*, email*, phone*, password*,
+country*, currency*, timezone*, store_name*, store_code*
+
+[ ] 3. POST /auth/login
+
+Store user login (owner username = email)
+Phase: 1 Access: Public
+Fields: username*, password*, device_id
+
+[ ] 4. POST /auth/refresh
+
+Rotate tokens
+Phase: 1 Access: Refresh token
+Fields: refresh_token*
+
+[ ] 5. POST /auth/logout
+
+End session
+Phase: 1 Access: User/Admin
+Fields: refresh_token*
+
+[ ] 6. GET /auth/me
+
+Profile, role, stores, tenant
+Phase: 1 Access: User
+Fields: none
+
+Store POS SaaS - Backend Plan  Page 4
+ [ ] 7. POST /auth/change-password              Page 5
+ Change own password
+ Phase: 1 Access: User
+ Fields: current_password*, new_password*
+
+ [ ] 8. POST /auth/forgot-password
+ Send reset link; same reply for any email
+ Phase: 2 Access: Public
+ Fields: email*
+
+ [ ] 9. POST /auth/reset-password
+ Set new password
+ Phase: 2 Access: Public
+ Fields: token*, new_password*
+
+ 2. Stores, users and settings (11)
+
+ [ ] 10. GET /stores
+ List permitted stores
+ Phase: 1 Access: All roles
+ Fields: q, is_active, page, limit
+
+ [ ] 11. POST /stores
+ Create store (check plan limit)
+ Phase: 1 Access: Owner
+ Fields: name*, code*, phone, address, city
+
+ [ ] 12. GET /stores/:id
+ Store details
+ Phase: 1 Access: All roles
+ Fields: none
+
+ [ ] 13. PATCH /stores/:id
+ Edit or deactivate
+ Phase: 1 Access: Owner
+ Fields: name, phone, address, city, is_active
+
+Store POS SaaS - Backend Plan
+[ ] 14. GET /stores/:id/settings
+
+Receipt and sale settings
+Phase: 1 Access: All roles
+Fields: none
+
+[ ] 15. PUT /stores/:id/settings
+
+Save settings
+Phase: 1 Access: Owner, Manager
+Fields: receipt_header, receipt_footer, logo_url, paper_width*, tax_inclusive*,
+allow_negative_stock*, max_cashier_discount_pct*
+
+[ ] 16. GET /users
+
+List staff in scope
+Phase: 1 Access: Owner, Manager
+Fields: q, role, store_id, page, limit
+
+[ ] 17. POST /users
+
+Create staff (check plan limit)
+Phase: 1 Access: Owner
+Fields: name*, username*, password*, role*, store_ids*, email, phone, pin
+
+[ ] 18. GET /users/:id
+
+Staff details
+Phase: 1 Access: Owner, Manager
+Fields: none
+
+[ ] 19. PATCH /users/:id
+
+Edit, assign stores, deactivate
+Phase: 1 Access: Owner
+Fields: name, email, phone, role, store_ids, is_active
+
+[ ] 20. PUT /users/:id/credentials
+
+Reset staff password or PIN
+Phase: 1 Access: Owner
+Fields: password, pin
+
+Store POS SaaS - Backend Plan                                                    Page 6
+3. Devices, license and customer billing (10)
+
+[ ] 21. POST /devices/activate
+
+Register computer; return credential and license
+Phase: 1 Access: Owner
+Fields: store_id*, device_uid*, name*, platform*, app_version*, os_version
+
+[ ] 22. GET /devices
+
+List devices
+Phase: 1 Access: Owner
+Fields: store_id, status
+
+[ ] 23. PATCH /devices/:id
+
+Rename or block
+Phase: 2 Access: Owner
+Fields: name, status
+
+[ ] 24. DELETE /devices/:id
+
+Remove device; keep history
+Phase: 2 Access: Owner
+Fields: none
+
+[ ] 25. POST /devices/heartbeat
+
+Update last seen
+Phase: 1 Access: Device
+Fields: app_version*, pending_count*, device_time*
+
+[ ] 26. POST /license/refresh
+
+Issue new signed license, or return restricted status
+Phase: 1 Access: Device
+Fields: app_version*
+
+[ ] 27. GET /subscription
+
+Plan, expiry and current usage
+Phase: 1 Access: Owner
+Fields: none
+
+Store POS SaaS - Backend Plan                                               Page 7
+[ ] 28. GET /subscription/plans
+
+Available plans
+Phase: 2 Access: Owner
+Fields: none
+
+[ ] 29. GET /subscription/payments
+
+Own payment history
+Phase: 2 Access: Owner
+Fields: page, limit
+
+[ ] 30. POST /subscription/payments
+
+Submit manual payment for verification
+Phase: 2 Access: Owner
+Fields: plan_id*, amount_minor*, method* (bank|cash), reference*, paid_at*, notes
+
+4. Categories, taxes and products (12)
+
+[ ] 31. GET /categories
+
+List categories
+Phase: 1 Access: All roles
+Fields: q, parent_id, is_active
+
+[ ] 32. POST /categories
+
+Create
+Phase: 1 Access: Owner, Manager
+Fields: name*, parent_id, sort_order
+
+[ ] 33. PATCH /categories/:id
+
+Edit or deactivate
+Phase: 1 Access: Owner, Manager
+Fields: name, parent_id, sort_order, is_active
+
+[ ] 34. GET /tax-rates
+
+List taxes
+Phase: 1 Access: All roles
+Fields: is_active
+
+Store POS SaaS - Backend Plan                   Page 8
+[ ] 35. POST /tax-rates
+
+Create tax
+Phase: 1 Access: Owner
+Fields: name*, rate_pct*
+
+[ ] 36. PATCH /tax-rates/:id
+
+Edit or deactivate
+Phase: 1 Access: Owner
+Fields: name, rate_pct, is_active
+
+[ ] 37. GET /products
+
+Search products (hide cost from cashiers)
+Phase: 1 Access: All roles
+Fields: q, category_id, barcode, store_id, is_active, page, limit
+
+[ ] 38. POST /products
+
+Create product
+Phase: 1 Access: Owner, Manager
+Fields: name*, sku*, unit*, sale_price_minor*, cost_price_minor*, track_stock*,
+category_id, tax_rate_id, brand, description, image_url, barcodes[]
+
+[ ] 39. GET /products/:id
+
+Product with barcodes
+Phase: 1 Access: All roles
+Fields: none
+
+[ ] 40. PATCH /products/:id
+
+Edit or deactivate
+Phase: 1 Access: Owner, Manager
+Fields: any create field, is_active
+
+[ ] 41. PUT /stores/:id/products/:productId
+
+Branch price and stock level
+Phase: 2 Access: Owner, Manager
+Fields: sale_price_minor, reorder_level*, is_available*
+
+Store POS SaaS - Backend Plan                                                    Page 9
+ [ ] 42. POST /products/import                                            Page 10
+ Bulk CSV import
+ Phase: 2 Access: Owner, Manager
+ Fields: file* (multipart), dry_run
+
+ 5. Inventory (10)
+
+ [ ] 43. GET /inventory
+ Current stock
+ Phase: 1 Access: All roles
+ Fields: store_id*, q, page, limit
+
+ [ ] 44. GET /inventory/low-stock
+ At or below reorder level
+ Phase: 2 Access: Owner, Manager
+ Fields: store_id*
+
+ [ ] 45. GET /inventory/movements
+ Stock history
+ Phase: 1 Access: Owner, Manager
+ Fields: store_id*, product_id, type, from, to, page, limit
+
+ [ ] 46. POST /inventory/opening
+ Opening stock
+ Phase: 1 Access: Owner, Manager
+ Fields: id*, store_id*, items[]*: product_id, quantity, unit_cost_minor
+
+ [ ] 47. POST /inventory/adjustments
+ Damage or count correction
+ Phase: 1 Access: Owner, Manager
+ Fields: id*, store_id*, reason*, items[]*: product_id, quantity_change
+
+ [ ] 48. GET /stock-transfers
+ List transfers
+ Phase: 3 Access: Owner, Manager
+ Fields: store_id, status, page, limit
+
+Store POS SaaS - Backend Plan
+[ ] 49. POST /stock-transfers
+
+Send stock
+Phase: 3 Access: Owner, Manager
+Fields: id*, from_store_id*, to_store_id*, items[]*: product_id, quantity; notes
+
+[ ] 50. GET /stock-transfers/:id
+
+Transfer details
+Phase: 3 Access: Owner, Manager
+Fields: none
+
+[ ] 51. POST /stock-transfers/:id/receive
+
+Receive in full
+Phase: 3 Access: Owner, Manager
+Fields: received_at*
+
+[ ] 52. POST /stock-transfers/:id/cancel
+
+Cancel unreceived; reverse stock
+Phase: 3 Access: Owner, Manager
+Fields: reason*
+
+6. Suppliers and purchases (12)
+
+[ ] 53. GET /suppliers
+
+List suppliers
+Phase: 2 Access: Owner, Manager
+Fields: q, page, limit
+
+[ ] 54. POST /suppliers
+
+Create
+Phase: 2 Access: Owner, Manager
+Fields: name*, contact_person, phone, email, address
+
+[ ] 55. GET /suppliers/:id
+
+Details and balance
+Phase: 2 Access: Owner, Manager
+Fields: none
+
+Store POS SaaS - Backend Plan                                                     Page 11
+[ ] 56. PATCH /suppliers/:id
+
+Edit or deactivate
+Phase: 2 Access: Owner, Manager
+Fields: any create field, is_active
+
+[ ] 57. GET /suppliers/:id/ledger
+
+Statement
+Phase: 2 Access: Owner, Manager
+Fields: from, to, page, limit
+
+[ ] 58. POST /suppliers/:id/ledger
+
+Payment, opening or adjustment
+Phase: 2 Access: Owner, Manager
+Fields: id*, store_id*, type*, amount_minor*, method, shift_id, note, occurred_at*
+
+[ ] 59. GET /purchases
+
+List purchases
+Phase: 2 Access: Owner, Manager
+Fields: store_id, supplier_id, status, from, to, page, limit
+
+[ ] 60. POST /purchases
+
+Create draft
+Phase: 2 Access: Owner, Manager
+Fields: id*, store_id*, supplier_id*, reference_no*, ordered_at*, supplier_invoice_no,
+discount_minor, notes, items[]*: product_id, quantity, unit_cost_minor, discount_minor,
+tax_minor
+
+[ ] 61. GET /purchases/:id
+
+Purchase with items
+Phase: 2 Access: Owner, Manager
+Fields: none
+
+[ ] 62. PATCH /purchases/:id
+
+Edit draft only
+Phase: 2 Access: Owner, Manager
+Fields: any create field except id, store_id
+
+Store POS SaaS - Backend Plan  Page 12
+ [ ] 63. POST /purchases/:id/receive                                        Page 13
+ Add stock and supplier debt once
+ Phase: 2 Access: Owner, Manager
+ Fields: received_at*
+
+ [ ] 64. POST /purchases/:id/cancel
+ Cancel draft only
+ Phase: 2 Access: Owner, Manager
+ Fields: reason*
+
+ 7. Customers and credit (6)
+
+ [ ] 65. GET /customers
+ Search
+ Phase: 1 Access: All roles
+ Fields: q, page, limit
+
+ [ ] 66. POST /customers
+ Create (cashier cannot set credit limit)
+ Phase: 1 Access: All roles
+ Fields: id*, name*, phone, email, address, credit_limit_minor, notes
+
+ [ ] 67. GET /customers/:id
+ Details and balance
+ Phase: 1 Access: All roles
+ Fields: none
+
+ [ ] 68. PATCH /customers/:id
+ Edit; limit/status by manager
+ Phase: 1 Access: All roles
+ Fields: name, phone, email, address, credit_limit_minor, notes, is_active
+
+ [ ] 69. GET /customers/:id/ledger
+ Statement
+ Phase: 2 Access: All roles
+ Fields: from, to, page, limit
+
+Store POS SaaS - Backend Plan
+[ ] 70. POST /customers/:id/ledger
+
+Payment; opening/adjustment by manager
+Phase: 2 Access: All roles
+Fields: id*, store_id*, type*, amount_minor*, method, shift_id, note, occurred_at*
+
+8. Shifts, cash and expenses (7)
+
+[ ] 71. GET /shifts
+
+List (cashier: own only)
+Phase: 1 Access: All roles
+Fields: store_id, user_id, status, from, to, page, limit
+
+[ ] 72. POST /shifts/open
+
+Open register
+Phase: 1 Access: All roles
+Fields: id*, store_id*, device_id, opening_cash_minor*, opened_at*
+
+[ ] 73. GET /shifts/:id
+
+Shift summary
+Phase: 1 Access: All roles
+Fields: none
+
+[ ] 74. POST /shifts/:id/cash-movements
+
+Cash in or out
+Phase: 2 Access: All roles
+Fields: id*, type*, amount_minor*, reason*, occurred_at*
+
+[ ] 75. POST /shifts/:id/close
+
+Count cash and close
+Phase: 1 Access: All roles
+Fields: counted_cash_minor*, closed_at*, notes
+
+[ ] 76. GET /expenses
+
+List expenses
+Phase: 2 Access: Owner, Manager
+Fields: store_id, category, from, to, page, limit
+
+Store POS SaaS - Backend Plan                                                       Page 14
+[ ] 77. POST /expenses
+
+Record expense
+Phase: 2 Access: Owner, Manager
+Fields: id*, store_id*, category*, amount_minor*, method*, spent_at*, shift_id,
+description
+
+9. Sales and returns (6)
+
+[ ] 78. GET /sales
+
+Sales history
+Phase: 1 Access: All roles
+Fields: store_id, invoice_no, cashier_id, customer_id, status, from, to, page, limit
+
+[ ] 79. POST /sales
+
+Create completed sale (see example)
+Phase: 1 Access: All roles
+Fields: id*, store_id*, invoice_no*, sold_at*, items[]*, payments[]*, shift_id, device_id,
+customer_id, discount_minor, rounding_minor, notes
+
+[ ] 80. GET /sales/:id
+
+Sale, items, payments (receipt data)
+Phase: 1 Access: All roles
+Fields: none
+
+[ ] 81. POST /sales/:id/void
+
+Reverse mistaken sale; blocked if returns exist
+Phase: 2 Access: Owner, Manager
+Fields: reason*, voided_at*, shift_id
+
+[ ] 82. GET /sales/:id/returns
+
+Returns of a sale
+Phase: 2 Access: All roles
+Fields: none
+
+Store POS SaaS - Backend Plan  Page 15
+[ ] 83. POST /sales/:id/returns
+Full or partial return
+Phase: 2 Access: Owner, Manager
+Fields: id*, return_no*, reason*, refund_method*, returned_at*, shift_id, items[]*:
+sale_item_id, quantity, restock
+
+10. Offline sync (needed for Electron) (3)
+
+[ ] 84. GET /sync/bootstrap
+First download for its store, in pages, with starting cursor
+Phase: 1 Access: Device
+Fields: page_token, limit
+
+[ ] 85. POST /sync/push
+Upload queued operations in order
+Phase: 1 Access: Device
+Fields: operations[]*: operation_id, entity, action, user_id, occurred_at, data
+
+[ ] 86. GET /sync/pull
+Changes after cursor, including deletions
+Phase: 1 Access: Device
+Fields: cursor*, limit
+
+11. Reports (8)
+
+[ ] 87. GET /reports/dashboard
+Today: sales, orders, low stock, credit
+Phase: 2 Access: Owner, Manager
+Fields: store_id
+
+[ ] 88. GET /reports/sales
+Totals less returns and voids
+Phase: 2 Access: Owner, Manager
+Fields: from*, to*, store_id, group_by (day|month|cashier)
+
+Store POS SaaS - Backend Plan                                                        Page 16
+ [ ] 89. GET /reports/products                    Page 17
+ Top and slow products
+ Phase: 2 Access: Owner, Manager
+ Fields: from*, to*, store_id, sort, limit
+
+ [ ] 90. GET /reports/profit
+ Gross profit and expenses
+ Phase: 2 Access: Owner
+ Fields: from*, to*, store_id
+
+ [ ] 91. GET /reports/payments
+ Money in/out by method
+ Phase: 2 Access: Owner, Manager
+ Fields: from*, to*, store_id
+
+ [ ] 92. GET /reports/stock-value
+ Stock x current cost (estimate)
+ Phase: 2 Access: Owner
+ Fields: store_id
+
+ [ ] 93. GET /reports/tax
+ Tax collected less returns
+ Phase: 3 Access: Owner
+ Fields: from*, to*, store_id
+
+ [ ] 94. GET /audit-logs
+ Sensitive action history
+ Phase: 3 Access: Owner
+ Fields: actor_id, entity, from, to, page, limit
+
+ 12. Your admin portal (13)
+
+ [ ] 95. POST /admin/auth/login
+ Your team login (use 2-factor before launch)
+ Phase: 1 Access: Public
+ Fields: email*, password*, otp
+
+Store POS SaaS - Backend Plan
+[ ] 96. GET /admin/dashboard
+
+Tenants, active devices, revenue, expiring
+Phase: 2 Access: Admin
+Fields: from, to
+
+[ ] 97. GET /admin/tenants
+
+All businesses with usage
+Phase: 1 Access: Admin
+Fields: q, status, page, limit
+
+[ ] 98. GET /admin/tenants/:id
+
+Plan, stores, user/device counts, last seen
+Phase: 1 Access: Admin
+Fields: none
+
+[ ] 99. PATCH /admin/tenants/:id/status
+
+Activate or suspend
+Phase: 1 Access: Admin owner
+Fields: status*, reason*
+
+[ ] 100. GET /admin/tenants/:id/devices
+
+Tenant devices
+Phase: 2 Access: Admin
+Fields: status
+
+[ ] 101. GET /admin/plans
+
+List plans
+Phase: 1 Access: Admin
+Fields: is_active
+
+[ ] 102. POST /admin/plans
+
+Create plan
+Phase: 1 Access: Admin owner
+Fields: name*, code*, price_minor*, currency*, billing_cycle*, max_stores*,
+max_devices*, max_users*, offline_days*, grace_days*, features
+
+Store POS SaaS - Backend Plan                                                Page 18
+[ ] 103. PATCH /admin/plans/:id
+
+Edit or retire plan
+Phase: 2 Access: Admin owner
+Fields: any create field, is_active
+
+[ ] 104. PUT /admin/tenants/:id/subscription
+
+Assign plan or set period
+Phase: 1 Access: Admin owner
+Fields: plan_id*, status*, period_start*, period_end*, trial_ends_at
+
+[ ] 105. GET /admin/payments
+
+All payments
+Phase: 2 Access: Admin
+Fields: tenant_id, status, from, to, page, limit
+
+[ ] 106. POST /admin/payments/:id/verify
+
+Approve once and extend period
+Phase: 2 Access: Admin owner
+Fields: period_start*, period_end*, notes
+
+[ ] 107. POST /admin/payments/:id/reject
+
+Reject
+Phase: 2 Access: Admin owner
+Fields: reason*
+
+Store POS SaaS - Backend Plan                                         Page 19
+E. Request and response examples
+
+Login response (POST /auth/login)
+
+{ "data": { "access_token": "...", "refresh_token": "...", "expires_in": 900,
+   "user": { "id": "uuid", "name": "Ali", "role": "owner" },
+   "tenant": { "id": "uuid", "business_name": "Ali Mart" },
+   "stores": [ { "id": "uuid", "name": "Main", "code": "MAIN" } ] } }
+
+Device activation response
+
+{ "data": { "device": { "id": "uuid", "device_code": "D01", "status": "active" },
+   "device_credential": "returned only once",
+   "license": "signed token", "server_time": "2026-12-01T10:00:00Z" } }
+
+Signed license contains: license_id, tenant_id, device_id, store_id,
+plan_code, features, issued_at, expires_at, subscription_period_end
+expires_at = earlier of (now + offline_days) and (period_end + grace_days)
+For trials, use trial_ends_at with no payment grace.
+
+Create sale (POST /sales)
+
+{ "id": "client-uuid", "store_id": "uuid", "device_id": "uuid",
+   "shift_id": "uuid", "invoice_no": "MAIN-D01-000001",
+   "sold_at": "2026-12-01T10:05:00Z",
+   "discount_minor": 0, "rounding_minor": 0,
+   "items": [ { "id": "uuid", "product_id": "uuid", "quantity": "2.000",
+          "unit_price_minor": 15000, "discount_minor": 0,
+          "tax_rate_pct": "0.00" } ],
+   "payments": [ { "id": "uuid", "method": "cash",
+          "amount_minor": 30000, "tendered_minor": 50000 } ] }
+
+Response 201: the saved sale with product_name, sku, unit_cost_minor,
+line_total_minor, subtotal_minor, tax_minor, total_minor, paid_minor,
+change_minor (20000 here), credit_minor, cashier_id, status.
+payments may be [] for a full credit sale; customer_id is then required.
+
+Sync push (POST /sync/push)
+
+{ "operations": [ { "operation_id": "uuid", "entity": "sale",
+       "action": "create", "user_id": "uuid",
+       "occurred_at": "2026-12-01T10:05:00Z", "data": { ...sale body... } } ] }
+
+Response: { "data": { "results": [ { "operation_id": "uuid",
+       "status": "applied", "error": null } ] } }
+
+status: applied | duplicate | rejected | retry
+Allowed: shift open/close, customer create/update, sale create/void,
+sale_return create, cash_movement create, customer_ledger create,
+expense create. Max 100 per request. Stop at the first retry or rejected
+result; the app keeps that and later items. Show rejected ones for review.
+
+Store POS SaaS - Backend Plan  Page 20
+Sync pull and bootstrap
+
+GET /sync/pull?cursor=1050&limit=500
+{ "data": { "changes": [ { "seq": 1051, "entity": "product",
+
+       "action": "upsert", "id": "uuid", "data": {...} } ],
+   "next_cursor": 1051, "has_more": false } }
+Bootstrap returns: store, settings, permitted users, categories, tax rates,
+products, barcodes, store_products, stock levels, customers with balances,
+open shift, next invoice/return numbers, next_page_token, cursor.
+Capture the cursor before the first page, then pull from it afterwards.
+Assign seq so a later-committing change can never fall behind a cursor
+(for example, serialise change-feed writes per tenant).
+
+F. Business and security rules
+
+· Totals: recalculate on the server and reject mismatches. Define one
+rounding and tax-inclusive/exclusive formula, shared with the desktop app.
+Spread bill discounts across lines before tax if local rules require it.
+
+· Payment check: sum(payment amounts) = paid_minor; paid_minor +
+credit_minor = total_minor. Change = tendered cash - applied cash.
+
+· Offline prices: keep the price and tax actually charged. Do not reject a
+real completed offline sale because the cloud price changed; flag unusual
+differences. Check discount permission.
+
+· Negative stock: if disabled, block at checkout or on online creation.
+Accept completed offline sales and flag the shortage. Offline credit limits
+can also be exceeded; flag these.
+
+· Expired license: block new sales in the app. Server accepts queued
+records made within a valid license period, even if uploaded later. Offline
+timestamps can be faked, so detect clock rollback and flag suspicious
+records. Suspended tenants may upload history for review.
+
+· Blocked device: allow no new data into reports automatically; quarantine
+its uploads for owner review (build this with the block feature).
+
+· Sync identity: authenticate the device, check user_id belongs to its
+tenant and store, and check role. user_id alone does not prove who acted
+offline.
+
+· Returns: total returned quantity cannot exceed quantity sold. Calculate
+refunds from the original sale. For credit sales, reduce the debt before
+refunding cash.
+
+Store POS SaaS - Backend Plan  Page 21
+· Voids: reverse stock, payments and customer ledger with new records;
+keep the original.
+
+· Cash: expected = opening + cash sales + cash customer payments +
+cash in - cash out - cash refunds - cash expenses - cash supplier payments
+- voided cash.
+
+· Ledger signs: the server sets signs from type. Only adjustments accept a
+signed amount. credit_sale, purchase and return entries are
+system-created; reject them from clients.
+
+· Security: hash passwords and PINs with Argon2id; store only hashes of
+tokens; rate-limit login; keep secrets and the license private key out of Git;
+use HTTPS; audit price changes, voids, returns, stock adjustments and
+billing.
+
+· Offline PIN: design a device-specific, protected PIN verifier with attempt
+limits before enabling it. Short PINs are easy to guess if local data is stolen.
+Do not send server password hashes in bootstrap.
+
+· Backups: automate them and test a restore before real stores use the
+system.
+
+Store POS SaaS - Backend Plan  Page 22
+G. Database fields (38 tables)
+
+? = may be empty. fk = reference to another table. Unless listed otherwise,
+every table also has: id UUID primary key, created_at timestamp,
+updated_at timestamp, deleted_at timestamp?. For sync_changes, seq is
+the ordering key. Never hard-delete or soft-delete financial,
+stock-movement or audit history. Index tenant_id, foreign keys, and
+(tenant_id, created_at) on large tables. Unique "per tenant" means a
+combined index with tenant_id.
+
+platform_admins                  Type / rule
+                                 text
+Your own team (not store users)  text unique
+Field                            text
+name                             enum owner|support
+email                            bool
+password_hash
+role
+is_active
+
+plans                            Type / rule
+                                 text
+Field                            text unique
+name                             bigint
+code                             char(3)
+price_minor                      enum monthly|yearly
+currency                         int
+billing_cycle                    int
+max_stores                       int
+max_devices                      int default 7
+max_users                        int default 7
+offline_days                     jsonb
+grace_days                       bool
+features
+is_active
+
+Store POS SaaS - Backend Plan                         Page 23
+tenants                        Type / rule
+                               text
+One row per customer business  text
+Field                          text
+business_name                  text unique
+business_type                  text
+owner_name                     text?
+email                          text?
+phone                          char(2)
+address                        char(3)
+city                           text
+country                        text?
+currency                       enum trial|active|suspended|cancelled
+timezone
+tax_number
+status
+
+subscriptions                  Type / rule
+                               fk tenants
+Field                          fk plans
+tenant_id                      enum trial|active|past_due|expired|cancelled
+plan_id                        timestamp?
+status                         timestamp
+trial_ends_at                  timestamp
+period_start                   timestamp?
+period_end
+cancelled_at
+
+subscription_payments
+
+Money stores pay YOU. Unique method + reference when reference exists
+
+Field                          Type / rule
+
+tenant_id                      fk
+
+subscription_id                fk
+
+plan_id                        fk plans
+
+Store POS SaaS - Backend Plan                                                Page 24
+Field                          Type / rule
+amount_minor                   bigint
+currency                       char(3)
+method                         enum bank|cash|gateway
+reference                      text?
+status                         enum pending|verified|rejected
+paid_at                        timestamp
+verified_by                    fk platform_admins?
+rejection_reason               text?
+period_start                   timestamp?
+period_end                     timestamp?
+notes                          text?
+
+ users                         Type / rule
+                               fk
+Field                          text
+tenant_id                      text? unique
+name                           text?
+email                          text unique across all tenants, lowercase
+phone                          text
+username                       text?
+password_hash                  enum owner|manager|cashier
+pin_hash                       bool
+role                           timestamp?
+is_active
+last_login_at                  Type / rule
+                               fk
+ user_stores                   fk users
+                               fk stores
+ Unique user_id + store_id
+Field                                                                     Page 25
+tenant_id
+user_id
+store_id
+
+Store POS SaaS - Backend Plan
+sessions                       Type / rule
+                               enum user|admin
+Field                          uuid
+subject_type                   fk?
+subject_id                     fk devices?
+tenant_id                      text
+device_id                      timestamp
+refresh_token_hash             timestamp?
+expires_at
+revoked_at                     Type / rule
+                               enum user|admin
+password_resets                uuid
+                               text
+Field                          timestamp
+subject_type                   timestamp?
+subject_id
+token_hash                     Type / rule
+expires_at                     fk
+used_at                        text
+                               text unique per tenant
+stores                         text?
+                               text?
+Field                          text?
+tenant_id                      bool
+name
+code
+phone
+address
+city
+is_active
+
+Store POS SaaS - Backend Plan                          Page 26
+store_settings                 Type / rule
+                               fk
+Field                          fk unique
+tenant_id                      text?
+store_id                       text?
+receipt_header                 text?
+receipt_footer                 enum 58|80
+logo_url                       bool
+paper_width                    bool
+tax_inclusive                  decimal(5,2)
+allow_negative_stock
+max_cashier_discount_pct
+
+devices
+
+Unique tenant + device_uid and tenant + device_code. Never reuse a device_code
+
+Field                          Type / rule
+
+tenant_id                      fk
+
+store_id                       fk
+
+device_uid                     text
+
+name                           text
+
+device_code                    text
+
+platform                       text
+
+os_version                     text?
+
+app_version                    text
+
+credential_hash                text
+
+status                         enum active|blocked|removed
+
+activated_at                   timestamp
+
+last_seen_at                   timestamp?
+
+last_sync_at                   timestamp?
+
+Store POS SaaS - Backend Plan                               Page 27
+categories                     Type / rule
+                               fk
+Field                          fk categories?
+tenant_id                      text
+parent_id                      int
+name                           bool
+sort_order
+is_active                      Type / rule
+                               fk
+tax_rates                      text
+                               decimal(5,2)
+Field                          bool
+tenant_id
+name                           Type / rule
+rate_pct                       fk
+is_active                      fk?
+                               fk?
+products                       text
+                               text unique per tenant
+Field                          text?
+tenant_id                      text?
+category_id                    enum pcs|kg|g|l|ml|m|box
+tax_rate_id                    bigint
+name                           bigint
+sku                            bool
+brand                          text?
+description                    bool
+unit
+cost_price_minor
+sale_price_minor
+track_stock
+image_url
+is_active
+
+Store POS SaaS - Backend Plan                            Page 28
+product_barcodes
+
+A product can have several barcodes
+
+Field                          Type / rule
+
+tenant_id                      fk
+
+product_id                     fk
+
+barcode                        text unique per tenant
+
+store_products
+
+Per-branch price and low-stock level. Unique store + product
+
+Field                          Type / rule
+
+tenant_id                      fk
+
+store_id                       fk
+
+product_id                     fk
+
+sale_price_minor               bigint?
+
+reorder_level                  decimal(12,3)
+
+is_available                   bool
+
+customers                      Type / rule
+                               fk
+Field                          text
+tenant_id                      text?
+name                           text?
+phone                          text?
+email                          bigint
+address                        text?
+credit_limit_minor             bool
+notes
+is_active
+
+Store POS SaaS - Backend Plan                                 Page 29
+customer_ledger
+
+Balance = sum(amount). Positive means customer owes. Append only
+
+Field                          Type / rule
+
+tenant_id                      fk
+
+store_id                       fk
+
+customer_id                    fk
+
+type                           enum opening|credit_sale|payment|return|adjustment
+
+amount_minor                   bigint signed
+
+method                         enum cash|card|bank|wallet ?
+
+sale_id                        fk?
+
+return_id                      fk?
+
+shift_id                       fk?
+
+note                           text?
+
+occurred_at                    timestamp
+
+created_by                     fk users
+
+suppliers                      Type / rule
+                               fk
+Field                          text
+tenant_id                      text?
+name                           text?
+contact_person                 text?
+phone                          text?
+email                          bool
+address
+is_active
+
+purchases                      Type / rule
+                               fk
+Field                          fk
+tenant_id                      fk
+store_id
+supplier_id
+
+Store POS SaaS - Backend Plan                                     Page 30
+Field                          Type / rule
+reference_no                   text
+supplier_invoice_no            text?
+status                         enum draft|received|cancelled
+ordered_at                     timestamp
+received_at                    timestamp?
+subtotal_minor                 bigint
+discount_minor                 bigint
+tax_minor                      bigint
+total_minor                    bigint
+notes                          text?
+cancel_reason                  text?
+created_by                     fk users
+
+purchase_items                 Type / rule
+                               fk
+Field                          fk
+tenant_id                      fk
+purchase_id                    decimal(12,3)
+product_id                     bigint
+quantity                       bigint
+unit_cost_minor                bigint
+discount_minor                 bigint
+tax_minor
+line_total_minor
+
+supplier_ledger
+
+Positive means you owe the supplier. Append only
+
+Field                          Type / rule
+
+tenant_id                      fk
+
+supplier_id                    fk
+
+store_id                       fk
+
+type                           enum opening|purchase|payment|adjustment
+
+Store POS SaaS - Backend Plan                                            Page 31
+Field                          Type / rule
+amount_minor                   bigint signed
+purchase_id                    fk?
+method                         enum cash|bank|wallet ?
+shift_id                       fk?
+note                           text?
+occurred_at                    timestamp
+created_by                     fk users
+
+stock_movements
+
+Source of truth for stock. Append only
+
+Field                          Type / rule
+
+tenant_id                      fk
+
+store_id                       fk
+
+product_id                     fk
+
+type                           enum opening|purchase|sale|return|adjustment|transf
+
+                               er_in|transfer_out
+
+quantity                       decimal(12,3) signed
+
+unit_cost_minor                bigint?
+
+reference_type                 text?
+
+reference_id                   uuid?
+
+reason                         text?
+
+occurred_at                    timestamp
+
+created_by                     fk users
+
+stock_levels
+
+Fast current total, updated in the same transaction as the movement. Unique store +
+product
+
+Field                          Type / rule
+
+tenant_id                      fk
+
+store_id                       fk
+
+product_id                     fk
+
+Store POS SaaS - Backend Plan                           Page 32
+Field                          Type / rule
+quantity                       decimal(12,3)
+
+stock_transfers                Type / rule
+                               fk
+Field                          fk
+tenant_id                      fk
+from_store_id                  enum sent|received|cancelled
+to_store_id                    timestamp
+status                         timestamp?
+sent_at                        text?
+received_at                    text?
+cancel_reason                  fk users
+notes
+created_by
+
+stock_transfer_items           Type / rule
+                               fk
+Field                          fk
+tenant_id                      fk
+transfer_id                    decimal(12,3)
+product_id
+quantity
+
+ shifts                        Type / rule
+                               fk
+ One open shift per device     fk
+Field                          fk
+tenant_id                      fk
+store_id                       enum open|closed
+device_id                      timestamp
+user_id                        bigint
+status
+opened_at                                                    Page 33
+opening_cash_minor
+
+Store POS SaaS - Backend Plan
+Field                          Type / rule
+closed_at                      timestamp?
+expected_cash_minor            bigint?
+counted_cash_minor             bigint?
+difference_minor               bigint?
+notes                          text?
+
+cash_movements                 Type / rule
+                               fk
+Field                          fk
+tenant_id                      enum cash_in|cash_out
+shift_id                       bigint
+type                           text
+amount_minor                   timestamp
+reason                         fk users
+occurred_at
+created_by
+
+sales
+
+device_id is empty only for web test sales. Never edit amounts; void or return
+
+Field                          Type / rule
+
+tenant_id                      fk
+
+store_id                       fk
+
+device_id                      fk?
+
+shift_id                       fk?
+
+cashier_id                     fk users
+
+customer_id                    fk?
+
+invoice_no                     text unique per tenant
+
+status                         enum completed|voided
+
+subtotal_minor                 bigint
+
+discount_minor                 bigint
+
+tax_minor                      bigint
+
+rounding_minor                 bigint
+
+Store POS SaaS - Backend Plan                                                   Page 34
+Field                          Type / rule
+total_minor                    bigint
+paid_minor                     bigint
+change_minor                   bigint
+credit_minor                   bigint
+notes                          text?
+sold_at                        timestamp
+voided_at                      timestamp?
+voided_by                      fk?
+void_reason                    text?
+void_shift_id                  fk shifts?
+
+sale_items                     Type / rule
+                               fk
+Field                          fk
+tenant_id                      fk
+sale_id                        text snapshot
+product_id                     text snapshot
+product_name                   decimal(12,3)
+sku                            bigint
+quantity                       bigint
+unit_price_minor               bigint
+unit_cost_minor                decimal(5,2)
+discount_minor                 bigint
+tax_rate_pct                   bigint
+tax_minor
+line_total_minor
+
+Store POS SaaS - Backend Plan                 Page 35
+sale_payments                  Type / rule
+                               fk
+Several rows = split payment   fk
+Field                          enum cash|card|bank|wallet
+tenant_id                      bigint applied to sale
+sale_id                        bigint?
+method                         text?
+amount_minor                   timestamp
+tendered_minor
+reference                      Type / rule
+paid_at                        fk
+                               fk
+sale_returns                   fk
+                               fk?
+Field                          fk?
+tenant_id                      text unique per tenant
+store_id                       text
+sale_id                        enum cash|card|bank|wallet|customer_credit
+shift_id                       bigint
+device_id                      timestamp
+return_no                      fk users
+reason
+refund_method                  Type / rule
+total_minor                    fk
+returned_at                    fk
+created_by                     fk
+                               decimal(12,3)
+sale_return_items
+
+Field
+tenant_id
+return_id
+sale_item_id
+quantity
+
+Store POS SaaS - Backend Plan                                              Page 36
+Field                          Type / rule
+amount_minor                   bigint
+tax_minor                      bigint
+restock                        bool
+
+expenses
+
+A cash expense with a shift reduces expected cash; do not also add a cash_movement
+
+Field                          Type / rule
+
+tenant_id                      fk
+
+store_id                       fk
+
+shift_id                       fk?
+
+category                       text
+
+amount_minor                   bigint
+
+method                         enum cash|card|bank|wallet
+
+description                    text?
+
+spent_at                       timestamp
+
+created_by                     fk users
+
+sync_operations
+
+Unique device_id + operation_id. Prevents duplicates
+
+Field                          Type / rule
+
+tenant_id                      fk
+
+device_id                      fk
+
+operation_id                   uuid
+
+entity                         text
+
+action                         text
+
+payload_hash                   text
+
+status                         enum applied|rejected
+
+error_code                     text?
+
+processed_at                   timestamp
+
+Store POS SaaS - Backend Plan                              Page 37
+sync_changes                    Type / rule
+                                bigserial
+Change feed used by /sync/pull  fk
+Field                           fk?
+seq                             text
+tenant_id                       uuid
+store_id                        enum upsert|delete
+entity                          timestamp
+entity_id
+action
+changed_at
+
+audit_logs                      Type / rule
+                                fk?
+Field                           enum user|admin|system
+tenant_id                       uuid?
+actor_type                      fk?
+actor_id                        text
+device_id                       text
+action                          uuid?
+entity                          jsonb?
+entity_id                       jsonb?
+old_data                        text?
+new_data
+ip
+
+H. Build order and completion checklist
+
+Step Build                               Done when
+
+1  NestJS, PostgreSQL, Prisma, validation, Migrations run on an empty
+
+   errors, Swagger, health               database
+
+2  Tenants, users, auth, roles, stores,  Tenant A cannot read or change
+                                         tenant B
+   settings
+
+3  Plans, subscriptions, basic admin; seed Plan limits hold even with
+
+   first admin by script                 simultaneous requests
+
+Store POS SaaS - Backend Plan                                          Page 38
+Step  Build                                    Done when
+4
+5     Short Electron sync prototype (tiny      Offline record survives restart and
+6     schema)                                  uploads once
+7
+8     Categories, taxes, products, inventory,  Stock total equals sum of
+9     customers                                movements
+10
+      Shifts and sales                         Retried sale is saved once; failure
+                                               leaves no partial data
+
+      Devices, license, bootstrap, push, pull  Offline sale syncs; cloud price
+                                               change downloads
+
+      Phase 2, one module at a time            Returns, purchases and billing tests
+                                               pass
+
+      Backups, monitoring, security review, pilot Restore tested; 2-3 pilot stores run
+
+      Phase 3 as stores need it                Feature tests pass
+
+Pilot stores may need some Phase 2 features, especially returns and device
+blocking. Finish those before the pilot.
+
+For every endpoint
+
+· Input validation, permission and tenant checks
+· Success, error, duplicate and wrong-tenant tests
+· Swagger entry with request and response
+· Audit log where the action is sensitive
+
+Suggested folders
+
+apps/api/src/
+
+common/ (guards, filters, validation)          prisma/
+
+modules/ auth stores users devices license subscriptions catalog
+
+      inventory purchasing customers shifts expenses sales
+
+      sync reports admin
+
+apps/api/prisma/ schema.prisma migrations/
+
+Store POS SaaS - Backend Plan                                                   Page 39
+

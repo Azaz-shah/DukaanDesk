@@ -1,0 +1,368 @@
+// DukaanDesk Store POS - Prisma schema
+// Tables needed by endpoints 1-30 (health, auth, stores, users, devices,
+// license, subscription and manual billing).
+// Remaining modules (catalog, inventory, sales, sync, ...) are added in later phases.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  owner
+  manager
+  cashier
+
+  @@map("user_role")
+}
+
+enum TenantStatus {
+  trial
+  active
+  suspended
+  cancelled
+
+  @@map("tenant_status")
+}
+
+enum SubscriptionStatus {
+  trial
+  active
+  past_due
+  expired
+  cancelled
+
+  @@map("subscription_status")
+}
+
+enum BillingCycle {
+  monthly
+  yearly
+
+  @@map("billing_cycle")
+}
+
+enum SessionSubjectType {
+  user
+  admin
+
+  @@map("session_subject_type")
+}
+
+enum AuditActorType {
+  user
+  admin
+  system
+  device
+
+  @@map("audit_actor_type")
+}
+
+enum DeviceStatus {
+  active
+  blocked
+  removed
+
+  @@map("device_status")
+}
+
+enum PaymentMethod {
+  bank
+  cash
+  gateway
+
+  @@map("payment_method")
+}
+
+enum PaymentStatus {
+  pending
+  verified
+  rejected
+
+  @@map("payment_status")
+}
+
+model Plan {
+  id           String     @id @default(uuid()) @db.Uuid
+  name         String
+  code         String     @unique
+  priceMinor   BigInt     @default(0) @map("price_minor")
+  currency     String     @db.Char(3)
+  billingCycle BillingCycle @default(monthly) @map("billing_cycle")
+  maxStores    Int        @map("max_stores")
+  maxDevices   Int        @map("max_devices")
+  maxUsers     Int        @map("max_users")
+  offlineDays  Int        @default(7) @map("offline_days")
+  graceDays    Int        @default(7) @map("grace_days")
+  features     Json?
+  isActive     Boolean    @default(true) @map("is_active")
+  createdAt    DateTime   @default(now()) @map("created_at")
+  updatedAt    DateTime   @updatedAt @map("updated_at")
+
+  subscriptions Subscription[]
+  payments      SubscriptionPayment[]
+
+  @@map("plans")
+}
+
+model Tenant {
+  id           String       @id @default(uuid()) @db.Uuid
+  businessName String       @map("business_name")
+  businessType String       @map("business_type")
+  ownerName    String?      @map("owner_name")
+  email        String?
+  phone        String?
+  address      String?
+  city         String?
+  country      String       @db.Char(2)
+  currency     String       @db.Char(3)
+  timezone     String
+  taxNumber    String?      @map("tax_number")
+  status       TenantStatus @default(trial)
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
+  deletedAt    DateTime?    @map("deleted_at")
+
+  subscription Subscription?
+  users        User[]
+  stores       Store[]
+  userStores   UserStore[]
+  storeSettings StoreSetting[]
+  sessions     Session[]
+  auditLogs    AuditLog[]
+  devices      Device[]
+  payments     SubscriptionPayment[]
+
+  @@map("tenants")
+}
+
+model Subscription {
+  id          String             @id @default(uuid()) @db.Uuid
+  tenantId    String             @unique @map("tenant_id") @db.Uuid
+  planId      String             @map("plan_id") @db.Uuid
+  status      SubscriptionStatus @default(trial)
+  trialEndsAt DateTime?          @map("trial_ends_at")
+  periodStart DateTime           @map("period_start")
+  periodEnd   DateTime           @map("period_end")
+  cancelledAt DateTime?          @map("cancelled_at")
+  createdAt   DateTime           @default(now()) @map("created_at")
+  updatedAt   DateTime           @updatedAt @map("updated_at")
+
+  tenant   Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  plan     Plan                  @relation(fields: [planId], references: [id])
+  payments SubscriptionPayment[]
+
+  @@index([planId])
+  @@map("subscriptions")
+}
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @map("tenant_id") @db.Uuid
+  name         String
+  email        String?   @unique
+  phone        String?
+  username     String
+  passwordHash String    @map("password_hash")
+  pinHash      String?   @map("pin_hash")
+  role         UserRole  @default(cashier)
+  isActive     Boolean   @default(true) @map("is_active")
+  lastLoginAt  DateTime? @map("last_login_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+  deletedAt    DateTime? @map("deleted_at")
+
+  tenant     Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  stores     UserStore[]
+  auditLogs  AuditLog[]
+
+  @@unique([tenantId, username])
+  @@index([tenantId])
+  @@index([tenantId, role])
+  @@map("users")
+}
+
+model UserStore {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  storeId   String   @map("store_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  store  Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, storeId])
+  @@index([tenantId])
+  @@index([storeId])
+  @@map("user_stores")
+}
+
+model Store {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  name      String
+  code      String
+  phone     String?
+  address   String?
+  city      String?
+  isActive  Boolean   @default(true) @map("is_active")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  tenant     Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  users      UserStore[]
+  settings   StoreSetting?
+  devices    Device[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId, isActive])
+  @@map("stores")
+}
+
+model StoreSetting {
+  id                    String   @id @default(uuid()) @db.Uuid
+  tenantId              String   @map("tenant_id") @db.Uuid
+  storeId               String   @unique @map("store_id") @db.Uuid
+  receiptHeader         String?  @map("receipt_header")
+  receiptFooter         String?  @map("receipt_footer")
+  logoUrl               String?  @map("logo_url")
+  paperWidth            Int      @default(80) @map("paper_width")
+  taxInclusive          Boolean  @default(false) @map("tax_inclusive")
+  allowNegativeStock    Boolean  @default(false) @map("allow_negative_stock")
+  maxCashierDiscountPct Decimal  @default(0) @map("max_cashier_discount_pct") @db.Decimal(5, 2)
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  store  Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@map("store_settings")
+}
+
+model Session {
+  id               String             @id @default(uuid()) @db.Uuid
+  subjectType      SessionSubjectType @map("subject_type")
+  subjectId        String             @map("subject_id") @db.Uuid
+  tenantId         String?            @map("tenant_id") @db.Uuid
+  deviceId         String?            @map("device_id")
+  refreshTokenHash String             @unique @map("refresh_token_hash")
+  expiresAt        DateTime           @map("expires_at")
+  revokedAt        DateTime?          @map("revoked_at")
+  createdAt        DateTime           @default(now()) @map("created_at")
+  updatedAt        DateTime           @updatedAt @map("updated_at")
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([subjectType, subjectId])
+  @@index([tenantId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model PasswordReset {
+  id          String             @id @default(uuid()) @db.Uuid
+  subjectType SessionSubjectType @map("subject_type")
+  subjectId   String             @map("subject_id") @db.Uuid
+  tokenHash   String             @unique @map("token_hash")
+  expiresAt   DateTime           @map("expires_at")
+  usedAt      DateTime?          @map("used_at")
+  createdAt   DateTime           @default(now()) @map("created_at")
+  updatedAt   DateTime           @updatedAt @map("updated_at")
+
+  @@index([subjectType, subjectId])
+  @@map("password_resets")
+}
+
+model AuditLog {
+  id        String         @id @default(uuid()) @db.Uuid
+  tenantId  String?        @map("tenant_id") @db.Uuid
+  actorType AuditActorType @map("actor_type")
+  actorId   String?        @map("actor_id") @db.Uuid
+  deviceId  String?        @map("device_id")
+  action    String
+  entity    String?
+  entityId  String?        @map("entity_id")
+  oldData   Json?          @map("old_data")
+  newData   Json?          @map("new_data")
+  ip        String?
+  createdAt DateTime       @default(now()) @map("created_at")
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User?   @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+  @@index([entity, entityId])
+  @@map("audit_logs")
+}
+
+// A registered POS computer. The device credential is stored as a hash and is
+// only returned once, on activation. "removed" keeps the row so history and
+// audit entries still resolve the device.
+model Device {
+  id             String       @id @default(uuid()) @db.Uuid
+  tenantId       String       @map("tenant_id") @db.Uuid
+  storeId        String       @map("store_id") @db.Uuid
+  deviceUid      String       @map("device_uid")
+  name           String
+  deviceCode     String       @map("device_code")
+  platform       String
+  osVersion      String?      @map("os_version")
+  appVersion     String       @map("app_version")
+  credentialHash String       @unique @map("credential_hash")
+  status         DeviceStatus @default(active)
+  activatedAt    DateTime     @map("activated_at")
+  lastSeenAt     DateTime?    @map("last_seen_at")
+  lastSyncAt     DateTime?    @map("last_sync_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+  deletedAt      DateTime?    @map("deleted_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  store  Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, deviceUid])
+  @@unique([tenantId, deviceCode])
+  @@index([tenantId, status])
+  @@index([storeId])
+  @@map("devices")
+}
+
+// Money a business pays the platform. Manual submissions are verified by
+// platform staff (endpoints 105-107), not by store users.
+model SubscriptionPayment {
+  id              String        @id @default(uuid()) @db.Uuid
+  tenantId        String        @map("tenant_id") @db.Uuid
+  subscriptionId  String        @map("subscription_id") @db.Uuid
+  planId          String        @map("plan_id") @db.Uuid
+  amountMinor     BigInt        @map("amount_minor")
+  currency        String        @db.Char(3)
+  method          PaymentMethod
+  reference       String?
+  status          PaymentStatus @default(pending)
+  paidAt          DateTime      @map("paid_at")
+  verifiedBy      String?       @map("verified_by") @db.Uuid
+  rejectionReason String?       @map("rejection_reason")
+  periodStart     DateTime?     @map("period_start")
+  periodEnd       DateTime?     @map("period_end")
+  notes           String?
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
+  deletedAt       DateTime?     @map("deleted_at")
+
+  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  plan         Plan         @relation(fields: [planId], references: [id])
+
+  @@index([tenantId, createdAt])
+  @@index([status])
+  @@map("subscription_payments")
+}
